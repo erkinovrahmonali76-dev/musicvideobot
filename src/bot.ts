@@ -1,45 +1,45 @@
 // src/bot.ts
 
-import { config, API_URL } from "./config";
+import { config } from "./config";
 import {
   saveUser,
-  saveAudio,
-  getUserAudios,
-  getAudioById,
+  saveSearch,
+  getSearchHistory,
   getStats,
 } from "./database";
 
 import {
-  telegram,
+  tg,
   sendMessage,
+  editMessage,
+  answerCallback,
   sendAudio,
-  sendChatAction,
   getUpdates,
   deleteWebhook,
+  getMe,
   mainKeyboard,
+  searchMusic,
+  formatDuration,
+  type Track,
 } from "./utils";
 
-// ===============================
-// BOT START
-// ===============================
+// =====================================
+// SETTINGS
+// =====================================
 
-let botUsername = "";
-let isRunning = true;
 let offset = 0;
-
+let running = true;
+let botUsername = "";
 const startedAt = Date.now();
 
-async function getMe() {
-  const me = await telegram("getMe");
-  botUsername = me.username || "";
-  console.log(`Bot ishga tushdi: @${botUsername}`);
-}
+// Har bir foydalanuvchining qidiruv natijalari
+const userTracks = new Map<number, Track[]>();
 
-// ===============================
-// START MESSAGE
-// ===============================
+// =====================================
+// START
+// =====================================
 
-async function startCommand(message: any) {
+async function start(message: any) {
   const user = message.from;
   const chatId = message.chat.id;
 
@@ -51,400 +51,502 @@ async function startCommand(message: any) {
 
   await sendMessage(
     chatId,
-    `👋 <b>Salom, ${user.first_name || "foydalanuvchi"}!</b>
+    `🎵 <b>${config.BOT_NAME}</b>
 
-🎵 <b>${config.BOT_NAME}</b> botiga xush kelibsiz!
+Assalomu alaykum, ${escapeHtml(user.first_name || "do'stim")}!
 
-Bu bot orqali siz:
-• 🎧 Audio fayllaringizni saqlashingiz
-• 📁 Audio kutubxonangizni ko'rishingiz
-• 🔄 Saqlangan audiolarni qayta olishingiz
-• 🎼 Audio fayllarni botga yuborishingiz mumkin.
-
-👇 Kerakli tugmani tanlang:`,
-    {
-      reply_markup: mainKeyboard,
-    }
-  );
-}
-
-// ===============================
-// HELP
-// ===============================
-
-async function helpCommand(chatId: number) {
-  await sendMessage(
-    chatId,
-    `❓ <b>YORDAM</b>
-
-🎵 Audio saqlash:
-Botga audio yoki audio fayl yuboring.
-
-📁 Audio kutubxonasi:
-"Audio kutubxonam" tugmasini bosing.
-
-🔄 Audioni qayta olish:
-/play ID
+🔎 Qo'shiq nomi yoki ijrochi ismini yozing.
 
 Masalan:
-/play 5
+<code>Jungkook Seven</code>
+<code>Imagine Dragons</code>
+<code>Sevara Nazarkhan</code>
 
-🆔 Audio ID raqami kutubxonada ko'rsatiladi.
-
-Muammo bo'lsa:
-@${config.SUPPORT_USERNAME}`,
+Men sizga 10 ta qidiruv natijasini chiqaraman.
+Natijani tanlab, mavjud audio previewni tinglashingiz mumkin.`,
     {
       reply_markup: mainKeyboard,
     }
   );
 }
 
-// ===============================
-// AUDIO LIBRARY
-// ===============================
+// =====================================
+// HTML ESCAPE
+// =====================================
 
-async function myFilesCommand(chatId: number, userId: number) {
-  const audios = getUserAudios(userId, 20);
+function escapeHtml(text: string) {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
-  if (!audios.length) {
+// =====================================
+// MUSIC SEARCH
+// =====================================
+
+async function searchHandler(
+  chatId: number,
+  userId: number,
+  query: string
+) {
+  const cleanQuery = query.trim();
+
+  if (!cleanQuery || cleanQuery.length < 2) {
+    await sendMessage(chatId, "⚠️ Qidirish uchun qo'shiq nomini yozing.");
+    return;
+  }
+
+  if (cleanQuery.length > 100) {
+    await sendMessage(chatId, "⚠️ Qidiruv matni juda uzun.");
+    return;
+  }
+
+  await sendMessage(
+    chatId,
+    `🔎 <b>Qidirilmoqda...</b>\n\n🎵 ${escapeHtml(cleanQuery)}`
+  );
+
+  try {
+    const tracks = await searchMusic(cleanQuery);
+
+    saveSearch(userId, cleanQuery);
+
+    userTracks.set(userId, tracks);
+
+    if (!tracks.length) {
+      await sendMessage(
+        chatId,
+        `😕 <b>Natija topilmadi.</b>
+
+Boshqa nom bilan qidirib ko'ring.`,
+        {
+          reply_markup: mainKeyboard,
+        }
+      );
+
+      return;
+    }
+
+    const buttons = tracks.map((track, index) => {
+      const name = track.trackName.slice(0, 50);
+      const artist = track.artistName.slice(0, 35);
+
+      return [{
+        text: `${index + 1}. ${name} — ${artist}`.slice(0, 64),
+        callback_data: `preview:${index}`,
+      }];
+    });
+
     await sendMessage(
       chatId,
-      `📁 <b>Audio kutubxonangiz bo'sh.</b>
+      `🎵 <b>QIDIRUV NATIJALARI</b>
 
-🎵 Botga audio fayl yuboring.
-Shunda audio kutubxonangizga saqlanadi.`,
+🔎 So'rov: <b>${escapeHtml(cleanQuery)}</b>
+📊 Topildi: <b>${tracks.length} ta</b>
+
+👇 Tinglash uchun tanlang:`,
       {
-        reply_markup: mainKeyboard,
+        reply_markup: {
+          inline_keyboard: [
+            ...buttons,
+            [{
+              text: "🔄 Yangi qidiruv",
+              callback_data: "newsearch",
+            }],
+          ],
+        },
+      }
+    );
+  } catch (error) {
+    console.error("Search error:", error);
+
+    await sendMessage(
+      chatId,
+      `⚠️ Musiqa qidiruv xizmati vaqtincha ishlamayapti.
+
+Birozdan keyin qayta urinib ko'ring.`
+    );
+  }
+}
+
+// =====================================
+// PREVIEW SELECT
+// =====================================
+
+async function previewHandler(
+  chatId: number,
+  userId: number,
+  index: number
+) {
+  const tracks = userTracks.get(userId);
+
+  if (!tracks || !tracks[index]) {
+    await sendMessage(
+      chatId,
+      "⚠️ Qidiruv natijalari eskirgan. Qaytadan qidiring."
+    );
+
+    return;
+  }
+
+  const track = tracks[index];
+
+  const title = track.trackName || "Noma'lum qo'shiq";
+  const artist = track.artistName || "Noma'lum ijrochi";
+
+  if (!track.previewUrl) {
+    await sendMessage(
+      chatId,
+      `🎵 <b>${escapeHtml(title)}</b>
+👤 ${escapeHtml(artist)}
+
+⚠️ Bu qo'shiq uchun preview audio mavjud emas.`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{
+              text: "⬅️ Natijalarga qaytish",
+              callback_data: "backresults",
+            }],
+          ],
+        },
       }
     );
 
     return;
   }
 
-  let text = `📁 <b>AUDIO KUTUBXONANGIZ</b>\n\n`;
+  await sendMessage(
+    chatId,
+    `🎧 <b>Tanlangan musiqa</b>
 
-  for (const audio of audios) {
-    const title =
-      audio.title ||
-      audio.file_name ||
-      "Nomsiz audio";
+🎵 ${escapeHtml(title)}
+👤 ${escapeHtml(artist)}
+💿 ${escapeHtml(track.collectionName || "—")}
+⏱ ${formatDuration(track.duration)}
 
-    const performer = audio.performer
-      ? ` — ${audio.performer}`
-      : "";
+ℹ️ Quyida 30 soniyalik preview yuboriladi.`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{
+            text: "⬅️ Natijalarga qaytish",
+            callback_data: "backresults",
+          }],
+          ...(track.trackViewUrl
+            ? [{
+                text: "🍎 Apple Music sahifasi",
+                url: track.trackViewUrl,
+              }]
+            : []),
+        ],
+      },
+    }
+  );
 
-    text += `🎵 <b>${title}</b>${performer}\n`;
-    text += `🆔 ID: <code>${audio.id}</code>\n`;
-    text += `/play ${audio.id}\n\n`;
+  try {
+    await sendAudio(
+      chatId,
+      track.previewUrl,
+      title,
+      artist
+    );
+  } catch (error) {
+    console.error("Preview send error:", error);
+
+    await sendMessage(
+      chatId,
+      `⚠️ Audio preview yuborilmadi.
+
+Uni quyidagi havola orqali ochishingiz mumkin:
+${track.previewUrl}`
+    );
+  }
+}
+
+// =====================================
+// RESULTS AGAIN
+// =====================================
+
+async function showResults(chatId: number, userId: number) {
+  const tracks = userTracks.get(userId);
+
+  if (!tracks?.length) {
+    await sendMessage(chatId, "Qidiruvni qaytadan boshlang.");
+    return;
   }
 
-  text += `\n🔄 Audioni qayta olish uchun ID dan foydalaning.`;
+  const buttons = tracks.map((track, index) => [{
+    text: `${index + 1}. ${track.trackName} — ${track.artistName}`.slice(0, 64),
+    callback_data: `preview:${index}`,
+  }]);
+
+  buttons.push([{
+    text: "🔄 Yangi qidiruv",
+    callback_data: "newsearch",
+  }]);
+
+  await sendMessage(
+    chatId,
+    "🎵 <b>QIDIRUV NATIJALARI</b>\n\n👇 Tanlang:",
+    {
+      reply_markup: {
+        inline_keyboard: buttons,
+      },
+    }
+  );
+}
+
+// =====================================
+// HISTORY
+// =====================================
+
+async function historyHandler(chatId: number, userId: number) {
+  const history = getSearchHistory(userId);
+
+  if (!history.length) {
+    await sendMessage(chatId, "🕘 Hali qidiruv tarixingiz bo'sh.");
+    return;
+  }
+
+  let text = "🕘 <b>OXIRGI QIDIRUVLARINGIZ</b>\n\n";
+
+  history.forEach((item, index) => {
+    text += `${index + 1}. ${escapeHtml(item.query)}\n`;
+  });
+
+  text += "\nQidiruvni qaytarish uchun nomini yuboring.";
 
   await sendMessage(chatId, text, {
     reply_markup: mainKeyboard,
   });
 }
 
-// ===============================
-// PLAY SAVED AUDIO
-// ===============================
+// =====================================
+// ADMIN
+// =====================================
 
-async function playCommand(
-  chatId: number,
-  userId: number,
-  commandText: string
-) {
-  const parts = commandText.trim().split(/\s+/);
-  const audioId = Number(parts[1]);
-
-  if (!audioId || !Number.isInteger(audioId)) {
-    await sendMessage(
-      chatId,
-      `❌ ID noto'g'ri.
-
-Misol:
-/play 5`
-    );
-
-    return;
-  }
-
-  const audio = getAudioById(audioId, userId);
-
-  if (!audio) {
-    await sendMessage(
-      chatId,
-      `❌ Audio topilmadi.
-
-Audio ID faqat o'zingizning kutubxonangizdan bo'lishi kerak.
-
-📁 /myfiles`
-    );
-
-    return;
-  }
-
-  await sendChatAction(chatId, "upload_audio");
-
-  await sendAudio(
-    chatId,
-    audio.file_id,
-    `🎵 ${audio.title || audio.file_name || "Audio"}`
-  );
-}
-
-// ===============================
-// SAVE AUDIO
-// ===============================
-
-async function handleAudio(message: any) {
-  const chatId = message.chat.id;
-  const user = message.from;
-
-  saveUser({
-    id: user.id,
-    first_name: user.first_name,
-    username: user.username,
-  });
-
-  const audio = message.audio || message.document;
-
-  if (!audio) return;
-
-  // Document orqali kelgan fayl audio ekanini tekshirish
-  if (message.document) {
-    const mime = message.document.mime_type || "";
-    const fileName = message.document.file_name || "";
-
-    const isAudio =
-      mime.startsWith("audio/") ||
-      /\.(mp3|m4a|aac|wav|ogg|flac|opus)$/i.test(fileName);
-
-    if (!isAudio) {
-      await sendMessage(
-        chatId,
-        `⚠️ Bu audio faylga o'xshamaydi.
-
-🎵 MP3, M4A, AAC, WAV, OGG, FLAC yoki OPUS fayl yuboring.`
-      );
-
-      return;
-    }
-  }
-
-  const audioId = saveAudio({
-    user_id: user.id,
-    file_id: audio.file_id,
-    file_unique_id: audio.file_unique_id,
-    file_name: audio.file_name || "",
-    title: audio.title || "",
-    performer: audio.performer || "",
-  });
-
-  const name =
-    audio.title ||
-    audio.file_name ||
-    "Audio";
-
-  await sendMessage(
-    chatId,
-    `✅ <b>Audio saqlandi!</b>
-
-🎵 Nomi: ${name}
-🆔 Audio ID: <code>${audioId}</code>
-
-📁 Kutubxonangizga saqlandi.
-Qayta olish: <code>/play ${audioId}</code>`,
-    {
-      reply_markup: mainKeyboard,
-    }
-  );
-}
-
-// ===============================
-// ADMIN STATISTICS
-// ===============================
-
-async function statsCommand(chatId: number, userId: number) {
-  if (userId !== config.ADMIN_ID) {
-    await sendMessage(chatId, "⛔ Bu buyruq faqat admin uchun.");
+async function statsHandler(chatId: number, userId: number) {
+  if (!config.ADMIN_ID || userId !== config.ADMIN_ID) {
+    await sendMessage(chatId, "⛔ Admin uchun.");
     return;
   }
 
   const stats = getStats();
-
-  const uptime = Math.floor(
-    (Date.now() - startedAt) / 1000
-  );
+  const uptime = Math.floor((Date.now() - startedAt) / 1000);
 
   const hours = Math.floor(uptime / 3600);
   const minutes = Math.floor((uptime % 3600) / 60);
 
   await sendMessage(
     chatId,
-    `📊 <b>BOT STATISTIKASI</b>
+    `📊 <b>ADMIN STATISTIKASI</b>
 
 👥 Foydalanuvchilar: ${stats.users}
-🎵 Saqlangan audiolar: ${stats.audios}
-⏱ Ishlagan vaqti: ${hours} soat ${minutes} daqiqa
+🔎 Qidiruvlar: ${stats.searches}
+⏱ Ishlash vaqti: ${hours} soat ${minutes} daqiqa
 🤖 Bot: @${botUsername}
-🟢 Status: Ishlamoqda`
+🟢 Status: Online`
   );
 }
 
-// ===============================
-// MESSAGE HANDLER
-// ===============================
+// =====================================
+// MESSAGE ROUTER
+// =====================================
 
 async function handleMessage(message: any) {
-  if (!message || !message.chat || !message.from) return;
+  if (!message?.chat || !message?.from) return;
 
   const chatId = message.chat.id;
   const userId = message.from.id;
-  const text = message.text || "";
+  const text = message.text?.trim() || "";
 
-  // Foydalanuvchini bazaga yozish
   saveUser({
     id: userId,
     first_name: message.from.first_name,
     username: message.from.username,
   });
 
-  // Commands
   if (text.startsWith("/start")) {
-    await startCommand(message);
+    await start(message);
     return;
   }
 
   if (text.startsWith("/help")) {
-    await helpCommand(chatId);
-    return;
-  }
+    await sendMessage(
+      chatId,
+      `❓ <b>YORDAM</b>
 
-  if (text.startsWith("/myfiles")) {
-    await myFilesCommand(chatId, userId);
-    return;
-  }
+1. Qo'shiq yoki ijrochi nomini yozing.
+2. Qidiruv natijalaridan tanlang.
+3. Preview audio mavjud bo'lsa tinglang.
 
-  if (text.startsWith("/play")) {
-    await playCommand(chatId, userId, text);
+🎧 Hozirgi versiya 30 soniyalik previewlarni qo'llaydi.
+
+Admin: @${config.SUPPORT_USERNAME}`,
+      {
+        reply_markup: mainKeyboard,
+      }
+    );
     return;
   }
 
   if (text.startsWith("/stats")) {
-    await statsCommand(chatId, userId);
+    await statsHandler(chatId, userId);
     return;
   }
 
-  // Keyboard
-  if (text === "🎵 Audio kutubxonam") {
-    await myFilesCommand(chatId, userId);
+  if (text === "🔍 Musiqa qidirish") {
+    await sendMessage(
+      chatId,
+      "🎵 Qo'shiq yoki ijrochi nomini yuboring:",
+      {
+        reply_markup: mainKeyboard,
+      }
+    );
+    return;
+  }
+
+  if (text === "🕘 Qidiruv tarixi") {
+    await historyHandler(chatId, userId);
     return;
   }
 
   if (text === "ℹ️ Bot haqida") {
     await sendMessage(
       chatId,
-      `ℹ️ <b>${config.BOT_NAME}</b>
+      `🎵 <b>${config.BOT_NAME}</b>
 
-🎵 Audio fayllaringizni saqlash va qayta olish uchun mo'ljallangan bot.
+Qo'shiq va ijrochi qidirish boti.
 
-📁 Audio kutubxonasi
-🔄 Audio qayta yuborish
-💾 Saqlangan fayllar
-
-/start — Bosh menyu`,
+🔎 Musiqa qidirish
+📋 10 tagacha natija
+🎧 Preview tinglash
+🕘 Qidiruv tarixi`,
       {
         reply_markup: mainKeyboard,
       }
     );
-
     return;
   }
 
   if (text === "❓ Yordam") {
-    await helpCommand(chatId);
-    return;
-  }
-
-  // Audio handling
-  if (message.audio || message.document) {
-    await handleAudio(message);
-    return;
-  }
-
-  // Unsupported content
-  if (text && !text.startsWith("/")) {
     await sendMessage(
       chatId,
-      `🤔 Bu xabarni tushunmadim.
-
-🎵 Audio yuboring yoki menyudan foydalaning.`,
+      "Qo'shiq nomini yoki ijrochi ismini yozib yuboring.",
       {
         reply_markup: mainKeyboard,
       }
     );
+    return;
+  }
+
+  if (text.startsWith("/")) {
+    await sendMessage(chatId, "⚠️ Buyruq topilmadi. /help");
+    return;
+  }
+
+  if (text) {
+    await searchHandler(chatId, userId, text);
   }
 }
 
-// ===============================
-// POLLING LOOP
-// ===============================
+// =====================================
+// CALLBACK HANDLER
+// =====================================
 
-async function pollingLoop() {
-  console.log("Telegram polling boshlandi...");
+async function handleCallback(callback: any) {
+  const data = callback.data || "";
+  const chatId = callback.message?.chat?.id;
+  const userId = callback.from.id;
 
-  while (isRunning) {
+  if (!chatId) {
+    await answerCallback(callback.id);
+    return;
+  }
+
+  if (data.startsWith("preview:")) {
+    const index = Number(data.split(":")[1]);
+
+    await answerCallback(callback.id, "Audio preview tayyorlanmoqda...");
+    await previewHandler(chatId, userId, index);
+    return;
+  }
+
+  if (data === "backresults") {
+    await answerCallback(callback.id);
+    await showResults(chatId, userId);
+    return;
+  }
+
+  if (data === "newsearch") {
+    await answerCallback(callback.id);
+    await sendMessage(
+      chatId,
+      "🔍 Yangi qo'shiq yoki ijrochi nomini yuboring:",
+      {
+        reply_markup: mainKeyboard,
+      }
+    );
+    return;
+  }
+
+  await answerCallback(callback.id);
+}
+
+// =====================================
+// POLLING
+// =====================================
+
+async function polling() {
+  console.log("Polling ishga tushdi.");
+
+  while (running) {
     try {
       const updates = await getUpdates(offset);
 
       for (const update of updates || []) {
         offset = update.update_id + 1;
 
-        if (update.message) {
-          try {
+        try {
+          if (update.message) {
             await handleMessage(update.message);
-          } catch (error) {
-            console.error("Message handler xatosi:", error);
-
-            try {
-              await sendMessage(
-                update.message.chat.id,
-                "⚠️ Xatolik yuz berdi. Birozdan keyin qayta urinib ko'ring."
-              );
-            } catch {}
           }
+
+          if (update.callback_query) {
+            await handleCallback(update.callback_query);
+          }
+        } catch (error) {
+          console.error("Update handler xatosi:", error);
         }
       }
     } catch (error) {
-      console.error("Polling xatosi:", error);
+      console.error("Polling error:", error);
+
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
   }
 }
 
-// ===============================
-// HTTP SERVER FOR RENDER
-// ===============================
+// =====================================
+// HTTP HEALTH SERVER
+// =====================================
 
 Bun.serve({
-  port: config.PORT,
   hostname: "0.0.0.0",
+  port: config.PORT,
 
   async fetch(request) {
     const url = new URL(request.url);
 
-    if (
-      url.pathname === "/" ||
-      url.pathname === "/health" ||
-      url.pathname === "/healthz"
-    ) {
+    if (url.pathname === "/" || url.pathname === "/health") {
       return Response.json({
         status: "ok",
         service: config.BOT_NAME,
         bot: botUsername,
         uptime: Math.floor((Date.now() - startedAt) / 1000),
-        timestamp: new Date().toISOString(),
+        time: new Date().toISOString(),
       });
     }
 
@@ -452,46 +554,48 @@ Bun.serve({
       return Response.json({
         status: "running",
         bot: botUsername,
-        users: getStats().users,
-        audios: getStats().audios,
+        statistics: getStats(),
       });
     }
 
-    return new Response("Not Found", {
-      status: 404,
-    });
+    return new Response("Not Found", { status: 404 });
   },
 });
 
 console.log(`HTTP server ${config.PORT} portda ishlamoqda`);
 
-// ===============================
+// =====================================
 // MAIN
-// ===============================
+// =====================================
 
 async function main() {
   try {
     await deleteWebhook();
-    await getMe();
-    await pollingLoop();
+
+    const me = await getMe();
+    botUsername = me.username || "";
+
+    console.log(`Bot ishga tushdi: @${botUsername}`);
+
+    await polling();
   } catch (error) {
-    console.error("Bot ishga tushish xatosi:", error);
+    console.error("Bot start error:", error);
     process.exit(1);
   }
 }
 
 main();
 
-// ===============================
-// GRACEFUL SHUTDOWN
-// ===============================
+// =====================================
+// SHUTDOWN
+// =====================================
 
 process.on("SIGTERM", () => {
-  console.log("SIGTERM: Bot to'xtatilmoqda...");
-  isRunning = false;
+  running = false;
+  console.log("SIGTERM: to'xtatilmoqda...");
 });
 
 process.on("SIGINT", () => {
-  console.log("SIGINT: Bot to'xtatilmoqda...");
-  isRunning = false;
+  running = false;
+  console.log("SIGINT: to'xtatilmoqda...");
 });
