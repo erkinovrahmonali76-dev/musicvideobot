@@ -1,20 +1,18 @@
 // src/utils.ts
 
-import { TELEGRAM_API } from "./config";
+import { TELEGRAM_API, config } from "./config";
 
 export async function tg(method: string, data: any = {}) {
   const response = await fetch(`${TELEGRAM_API}/${method}`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
 
   const result = await response.json() as any;
 
   if (!result.ok) {
-    throw new Error(result.description || `Telegram API: ${method} xato`);
+    throw new Error(result.description || `${method} xatosi`);
   }
 
   return result.result;
@@ -33,21 +31,6 @@ export async function sendMessage(
   });
 }
 
-export async function editMessage(
-  chatId: number,
-  messageId: number,
-  text: string,
-  extra: any = {}
-) {
-  return tg("editMessageText", {
-    chat_id: chatId,
-    message_id: messageId,
-    text,
-    parse_mode: "HTML",
-    ...extra,
-  });
-}
-
 export async function answerCallback(
   callbackId: string,
   text = ""
@@ -60,16 +43,21 @@ export async function answerCallback(
 
 export async function sendAudio(
   chatId: number,
-  audioUrl: string,
-  title: string,
-  performer: string
+  track: Track
 ) {
+  if (!track.downloadAllowed || !track.downloadUrl) {
+    throw new Error("Ushbu trekni yuklab olishga ruxsat yo'q.");
+  }
+
   return tg("sendAudio", {
     chat_id: chatId,
-    audio: audioUrl,
-    title: title.slice(0, 64),
-    performer: performer.slice(0, 64),
-    caption: "🎧 30 soniyalik rasmiy musiqa preview",
+    audio: track.downloadUrl,
+    title: track.name.slice(0, 64),
+    performer: track.artist.slice(0, 64),
+    caption:
+      `🎵 ${track.name}\n` +
+      `👤 ${track.artist}\n` +
+      `📥 Jamendo — yuklab olishga ruxsat berilgan trek`,
   });
 }
 
@@ -104,54 +92,71 @@ export const mainKeyboard = {
 };
 
 export interface Track {
-  trackId: number;
-  trackName: string;
-  artistName: string;
-  collectionName?: string;
-  artworkUrl100?: string;
-  previewUrl?: string;
-  trackViewUrl?: string;
-  duration?: number;
+  id: string;
+  name: string;
+  artist: string;
+  album: string;
+  duration: number;
+  image: string;
+  downloadUrl: string;
+  downloadAllowed: boolean;
+  licenseUrl: string;
 }
 
-export async function searchMusic(query: string): Promise<Track[]> {
-  const url = new URL("https://itunes.apple.com/search");
+export async function searchMusic(
+  query: string,
+  offset = 0
+): Promise<Track[]> {
+  if (!config.JAMENDO_CLIENT_ID) {
+    throw new Error("JAMENDO_CLIENT_ID sozlanmagan!");
+  }
 
-  url.searchParams.set("term", query);
-  url.searchParams.set("media", "music");
-  url.searchParams.set("entity", "song");
+  const url = new URL("https://api.jamendo.com/v3.0/tracks/");
+
+  url.searchParams.set("client_id", config.JAMENDO_CLIENT_ID);
+  url.searchParams.set("format", "json");
   url.searchParams.set("limit", "10");
+  url.searchParams.set("offset", String(offset));
+  url.searchParams.set("namesearch", query);
+  url.searchParams.set("audioformat", "mp32");
+  url.searchParams.set("audiodlformat", "mp32");
+  url.searchParams.set("order", "relevance");
 
-  const response = await fetch(url.toString(), {
-    headers: {
-      "User-Agent": "MusicFinderBot/1.0",
-    },
-  });
+  const response = await fetch(url.toString());
 
   if (!response.ok) {
-    throw new Error(`Music search API error: ${response.status}`);
+    throw new Error(`Jamendo API HTTP ${response.status}`);
   }
 
   const data = await response.json() as any;
 
+  if (data.headers?.status !== "success") {
+    throw new Error(data.headers?.error_message || "Jamendo qidiruv xatosi");
+  }
+
   return (data.results || []).map((item: any) => ({
-    trackId: item.trackId,
-    trackName: item.trackName,
-    artistName: item.artistName,
-    collectionName: item.collectionName,
-    artworkUrl100: item.artworkUrl100,
-    previewUrl: item.previewUrl,
-    trackViewUrl: item.trackViewUrl,
-    duration: item.trackTimeMillis,
+    id: String(item.id),
+    name: item.name || "Nomsiz trek",
+    artist: item.artist_name || "Noma'lum ijrochi",
+    album: item.album_name || "",
+    duration: Number(item.duration || 0),
+    image: item.album_image || item.image || "",
+    downloadUrl: item.audiodownload || "",
+    downloadAllowed: Boolean(item.audiodownload_allowed && item.audiodownload),
+    licenseUrl: item.license_ccurl || "",
   }));
 }
 
-export function formatDuration(milliseconds?: number) {
-  if (!milliseconds) return "—";
-
-  const seconds = Math.floor(milliseconds / 1000);
+export function formatDuration(seconds: number) {
   const minutes = Math.floor(seconds / 60);
   const remaining = seconds % 60;
 
   return `${minutes}:${String(remaining).padStart(2, "0")}`;
+}
+
+export function escapeHtml(text: string) {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
