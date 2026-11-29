@@ -1,6 +1,7 @@
 services:
-  bot:
+  music-finder:
     build: .
+    container_name: music-finder-bot
     restart: unless-stopped
     env_file:
       - .env
